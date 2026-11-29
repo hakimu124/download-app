@@ -96,8 +96,9 @@ jobs:
           java-version: "17"
 
       - uses: android-actions/setup-android@v3
-        with:
-          packages: platforms;android-34,build-tools;34.0.0
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -206,17 +207,26 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [build-windows, build-android]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.build-android.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Download release artifacts
+      - name: Download Android APKs
         uses: actions/download-artifact@v4
         with:
+          name: android-release
           path: release-assets
-          merge-multiple: true
+
+      - name: Download Windows installer
+        if: needs.build-windows.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release-assets
 
       - name: Verify artifacts before release
-        run: ls -lh release-assets
+        run: |
+          ls -lh release-assets
+          test -n "$(find release-assets -maxdepth 1 -name '*.apk' -print -quit)"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
