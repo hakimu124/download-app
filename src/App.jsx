@@ -10,6 +10,7 @@ import {
   deleteDownloadedFile,
   getAppInfo,
   inspectMediaUrl,
+  listDownloadedFiles,
   openDownloadedItem,
   openDownloadsFolder,
   pausePlatformDownload,
@@ -25,6 +26,7 @@ import {
   findDuplicateDownload,
   loadHistory,
   loadSettings,
+  reconcileDownloadedHistory,
   saveHistory,
   saveSettings
 } from "./lib/storage.js";
@@ -38,6 +40,7 @@ function mimeTypeForMedia(format, ext) {
     mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", ogg: "audio/ogg",
     opus: "audio/ogg", wav: "audio/wav", flac: "audio/flac", weba: "audio/webm"
   };
+  if (format === "audio" && normalized === "webm") return "audio/webm";
   return known[normalized] || (format === "audio" ? "audio/*" : "video/*");
 }
 
@@ -79,8 +82,30 @@ export function App() {
   }, [history]);
 
   useEffect(() => {
-    getAppInfo().then(setAppInfo).catch(() => {});
+    getAppInfo().then(setAppInfo).catch((err) => {
+      setStatus(err?.message || "Could not read application capabilities.");
+      setStatusType("error");
+    });
   }, []);
+
+  useEffect(() => {
+    if (appInfo.platform !== "android") return undefined;
+    let active = true;
+    listDownloadedFiles()
+      .then((files) => {
+        if (active && Array.isArray(files)) {
+          setHistory((previous) => reconcileDownloadedHistory(previous, files));
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        setStatus(err?.message || "Could not check downloaded files on this device.");
+        setStatusType("error");
+      });
+    return () => {
+      active = false;
+    };
+  }, [appInfo.platform]);
 
   useEffect(() => {
     return subscribeProgress((data) => {
@@ -189,11 +214,15 @@ export function App() {
         setStatusType("error");
         return;
       }
-      setUrl(text);
-      setMedia(null);
-      lastInspectedUrlRef.current = "";
+      const check = validateMediaUrl(text);
+      if (!check.valid) {
+        setStatus(`Clipboard does not contain a valid media link: ${check.reason}`);
+        setStatusType("error");
+        return;
+      }
+      handleUrlChange(check.url);
       if (settings.autoInspect) {
-        await runInspect(text);
+        await runInspect(check.url);
       }
     } catch (err) {
       setStatus(err?.message || "Could not read clipboard.");
@@ -256,9 +285,7 @@ export function App() {
           : effectiveQuality === "m4a"
             ? "m4a"
             : stream?.ext || "m4a"
-        : currentMedia.engine === "ytdlp"
-          ? "mp4"
-          : stream?.ext || "mp4";
+        : stream?.ext || "mp4";
 
     const payload = {
       id,
@@ -321,7 +348,7 @@ export function App() {
           sourceUrl: check.url,
           status: "completed",
           path: result?.path || "",
-          mimeType: mimeTypeForMedia(chosenFormat, result?.ext || ext),
+          mimeType: result?.mimeType || mimeTypeForMedia(chosenFormat, result?.ext || ext),
           date: new Date().toISOString(),
           format: chosenFormat,
           ext: result?.ext || ext,
@@ -403,11 +430,8 @@ export function App() {
   }
 
   async function handleDeleteFileAndHistory(item) {
-    try {
-      await deleteDownloadedFile(item);
-    } catch {
-      // still clean history entry
-    }
+    const result = await deleteDownloadedFile(item);
+    if (!result?.deleted) throw new Error("Could not delete the downloaded file.");
     setHistory((prev) => prev.filter((entry) => entry.id !== item.id));
   }
 

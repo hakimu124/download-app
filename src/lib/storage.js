@@ -56,3 +56,30 @@ export function findDuplicateDownload(history, sourceUrl, format, quality) {
       (entry.status === "completed" || entry.status === "active" || entry.status === "paused")
   ) || null;
 }
+
+export function reconcileDownloadedHistory(history, downloadedFiles) {
+  const filesByPath = new Map(
+    downloadedFiles
+      .filter((file) => file?.path)
+      .map((file) => [file.path, file])
+  );
+  const retained = history
+    .filter((entry) => entry.status !== "completed" || (entry.path && filesByPath.has(entry.path)))
+    .map((entry) => {
+      const file = filesByPath.get(entry.path);
+      return file
+        ? { ...entry, size: file.size, ext: file.ext, mimeType: file.mimeType }
+        : entry;
+    });
+  const knownPaths = new Set(retained.map((entry) => entry.path).filter(Boolean));
+  const recovered = downloadedFiles
+    .filter((file) => file?.path && !knownPaths.has(file.path))
+    .map((file) => ({
+      ...file,
+      sourceUrl: null,
+      status: "completed",
+      quality: "best"
+    }));
+
+  return [...recovered, ...retained].slice(0, 200);
+}

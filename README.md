@@ -6,15 +6,14 @@ Gitaru is a local-first media downloader for Windows and Android. It has no acco
 
 ## Installation
 
-When a GitHub repository is connected, open its Releases page and download the appropriate package:
+Open the [Gitaru GitHub Releases page](https://github.com/hakimu124/download-app/releases) and download the appropriate package:
 
+- Android (v1.0.1 debug build): [Download the universal APK](https://github.com/hakimu124/download-app/releases/download/v1.0.1/Gitaru-v1.0.1-universal-debug.apk)
 - `Gitaru-v<version>-Windows-x64-Portable.exe`
 - `Gitaru-v<version>-arm64.apk`
 - `Gitaru-v<version>-universal.apk`
 
 On Windows, run the portable `.exe`; it does not install system-wide. On Android, install the ARM64 APK on modern 64-bit phones, or choose the universal APK for a broader device range. If Android blocks installation, allow installs for the browser or file manager used to open the APK.
-
-The GitHub remote is not configured in this workspace, so a repository-specific Releases link cannot be provided yet.
 
 ## Publishing a GitHub Release
 
@@ -26,7 +25,7 @@ The GitHub remote is not configured in this workspace, so a repository-specific 
 
 The release workflow fails rather than publishing an APK with a temporary signing key, which would prevent users from installing future updates over it.
 
-Only download media you are permitted to download. Gitaru does not bypass DRM or access controls.
+Only download media you are permitted to download. Gitaru does not bypass DRM, login requirements, or access controls, and it does not remove watermarks.
 
 ## Development
 
@@ -69,12 +68,16 @@ Android builds require JDK 17, Android SDK Platform 34 / Build Tools 34.0.0, and
 ## Features
 
 - Direct HTTP/HTTPS media inspection and downloading
-- Windows yt-dlp and FFmpeg integration for authorized supported sources
+- Local yt-dlp and FFmpeg integration on Android and Windows for authorized supported sources
 - Video and audio format/quality selection
 - Progress, download speed, remaining time, cancellation, pause/resume, and retry
 - Download history, local settings, and destination-folder selection
 - Android foreground service, notification progress, media storage integration, and share-intent URL input
 - Private-network address protection and sanitized file names
+
+## License
+
+Gitaru is distributed under GPL-3.0-only; see [LICENSE](./LICENSE). Third-party notices and source links are in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
 ## Privacy
 

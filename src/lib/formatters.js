@@ -120,8 +120,10 @@ export function deriveQualityOptions(media, format, capabilities = { ytdlp: fals
 export function selectMediaStream(media, format, quality) {
   if (!media?.formats?.length) return null;
   if (format === "audio") {
-    const audioOnly = media.formats.filter((f) => f.audioOnly);
-    const pool = audioOnly;
+    const audioStreams = media.engine === "ytdlp"
+      ? media.formats.filter((f) => f.audioOnly || f.hasAudio)
+      : media.formats.filter((f) => f.audioOnly);
+    const pool = audioStreams;
     if (!pool.length) return null;
     const sorted = [...pool].sort((a, b) => (b.tbr || b.filesize || 0) - (a.tbr || a.filesize || 0));
     if (quality === "m4a") {

@@ -107,7 +107,7 @@ export function SettingsPage({
             <strong>Download Engine</strong>
             <p>
               {appInfo?.platform === "android"
-                ? "Android Native Foreground Downloader (MediaStore + HTTP Range resume)"
+                ? "Android yt-dlp + FFmpeg with foreground downloads to MediaStore"
                 : appInfo?.capabilities?.ytdlp
                   ? `yt-dlp${appInfo?.capabilities?.ffmpeg ? " + FFmpeg" : ""} & Native HTTP/S Engine`
                   : "Native HTTP/S Direct Media Engine"}

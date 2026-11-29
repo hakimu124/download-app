@@ -12,6 +12,17 @@ test("validateMediaUrl accepts valid public http and https URLs", () => {
   assert.equal(res2.url, "http://media.example.org/track.mp3?token=abc");
 });
 
+test("validateMediaUrl accepts supported public social-media links pasted from clipboard", () => {
+  for (const url of [
+    "https://www.youtube.com/watch?v=example",
+    "https://www.tiktok.com/@creator/video/123456789",
+    "https://www.instagram.com/reel/example/",
+    "https://www.facebook.com/watch/?v=123456"
+  ]) {
+    assert.equal(validateMediaUrl(url).valid, true, url);
+  }
+});
+
 test("validateMediaUrl rejects empty, invalid, and non-http schemes", () => {
   assert.equal(validateMediaUrl("").valid, false);
   assert.equal(validateMediaUrl("not a url").valid, false);

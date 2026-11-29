@@ -14,6 +14,9 @@ import android.os.IBinder
 import android.os.StatFs
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,6 +44,8 @@ class GitaruDownloadService : Service() {
         const val EXTRA_TITLE = "title"
         const val EXTRA_EXT = "ext"
         const val EXTRA_FORMAT = "format"
+        const val EXTRA_ENGINE = "engine"
+        const val EXTRA_QUALITY = "quality"
         const val EXTRA_EXPECTED_SIZE = "expectedSize"
         const val EXTRA_NOTIFY = "notify"
 
@@ -64,6 +69,8 @@ class GitaruDownloadService : Service() {
             val size: Long = 0,
             val paused: Boolean = false,
             val received: Long = 0,
+            val ext: String? = null,
+            val mimeType: String? = null,
             val error: String? = null
         )
 
@@ -77,10 +84,12 @@ class GitaruDownloadService : Service() {
             @Volatile var cancelled = false
             @Volatile var connection: HttpURLConnection? = null
             @Volatile var job: Job? = null
+            @Volatile var usesYtDlp = false
         }
 
         fun requestPause(id: String): Boolean {
             val flag = activeFlags[id] ?: return false
+            if (flag.usesYtDlp) return false
             flag.paused = true
             flag.connection?.disconnect()
             return true
@@ -89,7 +98,11 @@ class GitaruDownloadService : Service() {
         fun requestCancel(id: String): Boolean {
             val flag = activeFlags[id] ?: return false
             flag.cancelled = true
-            flag.connection?.disconnect()
+            if (flag.usesYtDlp) {
+                YoutubeDL.destroyProcessById(id)
+            } else {
+                flag.connection?.disconnect()
+            }
             return true
         }
     }
@@ -111,6 +124,8 @@ class GitaruDownloadService : Service() {
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: "Gitaru download"
                 val ext = intent.getStringExtra(EXTRA_EXT) ?: "mp4"
                 val format = intent.getStringExtra(EXTRA_FORMAT) ?: "video"
+                val engine = intent.getStringExtra(EXTRA_ENGINE) ?: "direct"
+                val quality = intent.getStringExtra(EXTRA_QUALITY) ?: "best"
                 val expectedSize = intent.getLongExtra(EXTRA_EXPECTED_SIZE, 0L)
                 val notify = intent.getBooleanExtra(EXTRA_NOTIFY, true)
 
@@ -118,7 +133,7 @@ class GitaruDownloadService : Service() {
                     NOTIF_BASE_ID,
                     buildProgressNotification(id, title, 0, true).build()
                 )
-                launchDownload(id, url, title, ext, format, expectedSize, notify)
+                launchDownload(id, url, title, ext, format, engine, quality, expectedSize, notify)
             }
             ACTION_PAUSE -> {
                 val id = intent.getStringExtra(EXTRA_ID)
@@ -143,10 +158,12 @@ class GitaruDownloadService : Service() {
         title: String,
         ext: String,
         format: String,
+        engine: String,
+        quality: String,
         expectedSize: Long,
         notifyOnComplete: Boolean
     ) {
-        val control = ControlFlag()
+        val control = ControlFlag().apply { usesYtDlp = engine == "ytdlp" }
         activeFlags[id] = control
 
         control.job = scope.launch {
@@ -164,6 +181,21 @@ class GitaruDownloadService : Service() {
                 val availBytes = stat.availableBytes
                 if (expectedSize > 0 && availBytes < expectedSize + 5L * 1024L * 1024L) {
                     throw IllegalStateException("Insufficient storage space on device.")
+                }
+
+                if (engine == "ytdlp") {
+                    val result = downloadWithYtDlp(
+                        id,
+                        rawUrl,
+                        safeName,
+                        format,
+                        quality,
+                        workDir,
+                        control
+                    )
+                    if (notifyOnComplete) showFinishedNotification(title, true, null)
+                    completionListener?.invoke(result)
+                    return@launch
                 }
 
                 var currentUrl = rawUrl
@@ -304,7 +336,7 @@ class GitaruDownloadService : Service() {
                     throw IllegalStateException("The media transfer ended early; the incomplete file was discarded.")
                 }
 
-                val savedUri = saveToPublicDownloads(partFile, "$safeName.$safeExt", guessMime(safeExt))
+                val savedUri = saveToPublicDownloads(partFile, "$safeName.$safeExt", guessMime(safeExt, format))
                 val finalSize = partFile.length()
                 partFile.delete()
 
@@ -312,7 +344,15 @@ class GitaruDownloadService : Service() {
                 if (notifyOnComplete) {
                     showFinishedNotification(title, true, null)
                 }
-                completionListener?.invoke(CompletionResult(id, path = savedUri, size = finalSize))
+                completionListener?.invoke(
+                    CompletionResult(
+                        id,
+                        path = savedUri,
+                        size = finalSize,
+                        ext = safeExt,
+                        mimeType = guessMime(safeExt, format)
+                    )
+                )
             } catch (e: Exception) {
                 if (control.cancelled) {
                     partFile.delete()
@@ -321,11 +361,16 @@ class GitaruDownloadService : Service() {
                     completionListener?.invoke(CompletionResult(id, paused = true, received = partFile.length(), path = partFile.absolutePath))
                 } else {
                     partFile.delete()
-                    val msg = e.message ?: "Download failed."
+                    val msg = if (engine == "ytdlp") {
+                        friendlyYtDlpError(e.message)
+                    } else {
+                        e.message ?: "Download failed."
+                    }
                     if (notifyOnComplete) showFinishedNotification(title, false, msg)
                     completionListener?.invoke(CompletionResult(id, error = msg))
                 }
             } finally {
+                if (engine == "ytdlp") deleteYtDlpFiles(workDir, id)
                 activeFlags.remove(id)
                 if (activeFlags.isEmpty()) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -335,10 +380,134 @@ class GitaruDownloadService : Service() {
         }
     }
 
+    private fun downloadWithYtDlp(
+        id: String,
+        sourceUrl: String,
+        title: String,
+        format: String,
+        quality: String,
+        workDir: File,
+        control: ControlFlag
+    ): CompletionResult {
+        YoutubeDL.init(applicationContext)
+        FFmpeg.init(applicationContext)
+        if (control.cancelled) throw IllegalStateException("Download cancelled.")
+
+        val outputDir = File(workDir, "gitaru-ytdlp").apply {
+            if (!exists() && !mkdirs()) throw IllegalStateException("Could not create temporary download folder.")
+        }
+        val request = YoutubeDLRequest(sourceUrl)
+            .addOption("--no-playlist")
+            .addOption("--no-warnings")
+            .addOption("--no-mtime")
+            .addOption("--newline")
+            .addOption("--socket-timeout", "20")
+            .addOption("-o", File(outputDir, "$id.%(ext)s").absolutePath)
+
+        if (format == "audio") {
+            request.addOption("-f", "bestaudio/best")
+            if (quality == "mp3" || quality == "m4a") {
+                request.addOption("-x")
+                request.addOption("--audio-format", quality)
+            }
+        } else {
+            request.addOption("-f", buildYtDlpFormatSelector(format, quality))
+        }
+
+        var currentTotal = 0L
+        var currentReceived = 0L
+        var currentSpeed = 0.0
+        YoutubeDL.execute(request, id, true) { progress, eta, line ->
+            val parsedPercent = progress.toInt()
+            if (parsedPercent >= 0) {
+                val currentPercent = parsedPercent.coerceIn(0, 99)
+                parseHumanSize(line, "of")?.let { currentTotal = it }
+                parseHumanSize(line, "at")?.let { currentSpeed = it.toDouble() }
+                if (currentTotal > 0) {
+                    currentReceived = (currentTotal * currentPercent) / 100L
+                }
+                val remaining = eta.takeIf { it >= 0 }?.toDouble()
+                progressListener?.invoke(
+                    ProgressEvent(
+                        id,
+                        currentReceived,
+                        currentTotal,
+                        currentPercent,
+                        currentSpeed,
+                        remaining,
+                        "downloading",
+                        canPause = false
+                    )
+                )
+                updateNotification(
+                    NOTIF_BASE_ID,
+                    buildProgressNotification(id, title, currentPercent, false).build()
+                )
+            }
+        }
+        if (control.cancelled) throw IllegalStateException("Download cancelled.")
+
+        val output = outputDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("$id.") && !it.name.contains(".part") }
+            ?.maxByOrNull { it.lastModified() }
+            ?: throw IllegalStateException("The extractor completed without producing a media file.")
+        if (output.length() <= 0L) {
+            throw IllegalStateException("The extractor produced an empty media file.")
+        }
+
+        val outputExt = output.extension.lowercase()
+        val prefix = FileInputStream(output).use { input ->
+            val bytes = ByteArray(64)
+            val count = input.read(bytes)
+            if (count > 0) bytes.copyOf(count) else ByteArray(0)
+        }
+        val detected = detectMediaType(prefix, guessMime(outputExt, format), outputExt)
+        if (format == "video" && detected.first != "video") {
+            throw IllegalStateException("The extractor returned audio content for a video download.")
+        }
+        if (format == "audio" && detected.first != "audio" && outputExt !in setOf("webm", "mkv")) {
+            throw IllegalStateException("The extractor returned video content for an audio download.")
+        }
+
+        val actualExt = detected.second
+        val mimeType = guessMime(actualExt, format)
+        val savedUri = saveToPublicDownloads(output, "$title.$actualExt", mimeType)
+        val finalSize = output.length()
+        progressListener?.invoke(
+            ProgressEvent(id, finalSize, finalSize, 100, 0.0, 0.0, "completed", false)
+        )
+        return CompletionResult(id, path = savedUri, size = finalSize, ext = actualExt, mimeType = mimeType)
+    }
+
+    private fun parseHumanSize(line: String, marker: String): Long? {
+        val markerIndex = line.indexOf(marker, ignoreCase = true)
+        if (markerIndex < 0) return null
+        val value = Regex("""([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B|B)""", RegexOption.IGNORE_CASE)
+            .find(line.substring(markerIndex + marker.length))
+            ?: return null
+        val number = value.groupValues[1].toDoubleOrNull() ?: return null
+        val unit = value.groupValues[2].uppercase()
+        val multiplier = when {
+            unit.startsWith("K") -> 1024.0
+            unit.startsWith("M") -> 1024.0 * 1024
+            unit.startsWith("G") -> 1024.0 * 1024 * 1024
+            unit.startsWith("T") -> 1024.0 * 1024 * 1024 * 1024
+            else -> 1.0
+        }
+        return (number * multiplier).toLong().takeIf { it > 0 }
+    }
+
+    private fun deleteYtDlpFiles(workDir: File, id: String) {
+        File(workDir, "gitaru-ytdlp").listFiles()
+            ?.filter { it.isFile && it.name.startsWith("$id.") }
+            ?.forEach { it.delete() }
+    }
+
     private fun saveToPublicDownloads(sourceFile: File, displayName: String, mimeType: String): String {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val uniqueName = uniqueDownloadName(displayName)
             val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                put(MediaStore.Downloads.DISPLAY_NAME, uniqueName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
                 put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Gitaru")
                 put(MediaStore.Downloads.IS_PENDING, 1)
@@ -346,14 +515,21 @@ class GitaruDownloadService : Service() {
             val resolver = contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("Could not create destination entry in Downloads.")
-            resolver.openOutputStream(uri)?.use { out ->
-                FileInputStream(sourceFile).use { input -> input.copyTo(out) }
-            } ?: throw IllegalStateException("Could not write to Downloads folder.")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(sourceFile).use { input -> input.copyTo(out) }
+                } ?: throw IllegalStateException("Could not write to Downloads folder.")
 
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return uri.toString()
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                if (resolver.update(uri, values, null, null) <= 0) {
+                    throw IllegalStateException("Could not finish saving the media file.")
+                }
+                return uri.toString()
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
         } else {
             @Suppress("DEPRECATION")
             val downloadsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Gitaru")
@@ -367,8 +543,29 @@ class GitaruDownloadService : Service() {
                 target = File(downloadsDir, "$base ($idx)$ext")
                 idx++
             }
-            sourceFile.copyTo(target, overwrite = true)
+            sourceFile.copyTo(target, overwrite = false)
             return Uri.fromFile(target).toString()
+        }
+    }
+
+    private fun uniqueDownloadName(displayName: String): String {
+        val dot = displayName.lastIndexOf('.')
+        val base = if (dot > 0) displayName.substring(0, dot) else displayName
+        val ext = if (dot > 0) displayName.substring(dot) else ""
+        var candidate = displayName
+        var index = 1
+        while (true) {
+            val cursor = contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Downloads._ID),
+                "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                arrayOf(candidate),
+                null
+            ) ?: throw IllegalStateException("Could not check the Downloads folder for duplicate names.")
+            val exists = cursor.use { it.moveToFirst() }
+            if (!exists) return candidate
+            candidate = "$base ($index)$ext"
+            index++
         }
     }
 
@@ -443,10 +640,10 @@ class GitaruDownloadService : Service() {
             .ifEmpty { "gitaru-download" }
     }
 
-    private fun guessMime(ext: String): String = when (ext.lowercase()) {
+    private fun guessMime(ext: String, format: String = "video"): String = when (ext.lowercase()) {
         "mp4", "m4v" -> "video/mp4"
-        "webm" -> "video/webm"
-        "mkv" -> "video/x-matroska"
+        "webm" -> if (format == "audio") "audio/webm" else "video/webm"
+        "mkv" -> if (format == "audio") "audio/x-matroska" else "video/x-matroska"
         "mov" -> "video/quicktime"
         "avi" -> "video/x-msvideo"
         "flv" -> "video/x-flv"

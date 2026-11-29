@@ -1,6 +1,5 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { Clipboard } from "@capacitor/clipboard";
-import { Share } from "@capacitor/share";
 import { validateMediaUrl } from "./urlValidator.js";
 
 const GitaruNative = registerPlugin("GitaruNative");
@@ -23,14 +22,14 @@ export async function getAppInfo() {
         version: info.version || "1.0.0",
         platform: "android",
         defaultFolder: info.defaultFolder || "Downloads/Gitaru",
-        capabilities: { ytdlp: false, ffmpeg: false, nativeAndroid: true }
+        capabilities: { ytdlp: true, ffmpeg: true, nativeAndroid: true }
       };
     } catch {
       return {
         version: "1.0.0",
         platform: "android",
         defaultFolder: "Downloads/Gitaru",
-        capabilities: { ytdlp: false, ffmpeg: false, nativeAndroid: true }
+        capabilities: { ytdlp: true, ffmpeg: true, nativeAndroid: true }
       };
     }
   }
@@ -179,10 +178,20 @@ export async function revealDownloadedItem(item) {
     return await window.gitaru.showItem(item.path);
   }
   if (kind === "android" && item?.path) {
-    await Share.share({ title: item.title, url: item.path });
-    return true;
+    return await GitaruNative.shareFile({
+      uri: item.path,
+      title: item.title || "Gitaru media",
+      mimeType: item.mimeType || "*/*"
+    });
   }
   return false;
+}
+
+export async function listDownloadedFiles() {
+  if (getPlatformKind() !== "android") return [];
+  const result = await GitaruNative.listDownloads();
+  if (result?.supported === false) return null;
+  return Array.isArray(result?.files) ? result.files : [];
 }
 
 export async function deleteDownloadedFile(item) {

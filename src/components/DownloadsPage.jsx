@@ -89,6 +89,22 @@ export function DownloadsPage({
     setTimeout(() => setNotice(""), 2400);
   }
 
+  async function handleOpenItem(item) {
+    try {
+      await onOpenItem(item);
+    } catch (err) {
+      setNotice(err?.message || "Could not open the downloaded file.");
+    }
+  }
+
+  async function handleRevealItem(item) {
+    try {
+      await onRevealItem(item);
+    } catch (err) {
+      setNotice(err?.message || "Could not share the downloaded file.");
+    }
+  }
+
   return (
     <section className="page-section">
       <div className="section-heading">
@@ -185,14 +201,14 @@ export function DownloadsPage({
                   <>
                     {item.status === "completed" && item.path && (
                       <>
-                        <button type="button" className="text-button" onClick={() => onOpenItem(item)}>
+                        <button type="button" className="text-button" onClick={() => handleOpenItem(item)}>
                           Open
                         </button>
                         <button
                           type="button"
                           className="icon-button small"
                           title="Show in folder / Share"
-                          onClick={() => onRevealItem(item)}
+                          onClick={() => handleRevealItem(item)}
                         >
                           <IconExternal />
                         </button>
@@ -278,9 +294,14 @@ export function DownloadsPage({
                 <button
                   type="button"
                   className="secondary-button compact danger-outline"
-                  onClick={() => {
-                    onDeleteFileAndHistory(detailItem);
-                    setDetailItem(null);
+                  onClick={async () => {
+                    try {
+                      await onDeleteFileAndHistory(detailItem);
+                      setDetailItem(null);
+                      setNotice("Downloaded file deleted.");
+                    } catch (err) {
+                      setNotice(err?.message || "Could not delete the downloaded file.");
+                    }
                   }}
                 >
                   <IconTrash />
