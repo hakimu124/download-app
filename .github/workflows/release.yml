@@ -46,7 +46,7 @@ jobs:
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $version = $env:GITHUB_REF_NAME.Substring(1)
           }
-          npm.cmd version $version --no-git-tag-version
+          npm.cmd version $version --no-git-tag-version --allow-same-version
 
       - name: Install dependencies
         run: npm ci
@@ -81,6 +81,8 @@ jobs:
     name: Build Android APKs
     needs: test
     runs-on: ubuntu-latest
+    outputs:
+      apk_mode: ${{ steps.compile.outputs.apk_mode }}
     steps:
       - uses: actions/checkout@v4
 
@@ -95,9 +97,7 @@ jobs:
 
       - uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platforms;android-34
-            build-tools;34.0.0
+          packages: platforms;android-34,build-tools;34.0.0
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -110,7 +110,25 @@ jobs:
           npm run build:web
           npx cap sync android
 
+      - name: Select Android signing mode
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" &&
+                -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "::warning::Android signing secrets are incomplete; publishing a debug APK for fresh installs. Configure all four secrets for signed updates."
+          fi
+
       - name: Configure Android signing keystore
+        if: steps.signing.outputs.mode == 'release'
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -119,10 +137,6 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           KEYSTORE_PATH="${RUNNER_TEMP}/gitaru-release.jks"
-          : "${ANDROID_KEYSTORE_BASE64:?Configure the persistent Android release keystore secrets before publishing.}"
-          : "${ANDROID_KEYSTORE_PASSWORD:?Configure the Android keystore password secret before publishing.}"
-          : "${ANDROID_KEY_ALIAS:?Configure the Android key alias secret before publishing.}"
-          : "${ANDROID_KEY_PASSWORD:?Configure the Android key password secret before publishing.}"
           printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
           {
             echo "GITARU_KEYSTORE_PATH=${KEYSTORE_PATH}"
@@ -132,6 +146,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Resolve version and compile APKs
+        id: compile
         shell: bash
         env:
           DISPATCH_VERSION: ${{ inputs.version || '1.0.0' }}
@@ -142,16 +157,21 @@ jobs:
             VERSION="${DISPATCH_VERSION}"
           fi
           echo "RELEASE_VERSION=${VERSION}" >> "$GITHUB_ENV"
-          gradle -p android assembleRelease -PversionName="${VERSION}" -PversionCode="${GITHUB_RUN_NUMBER:-1}"
-
           OUT_DIR="dist-android"
           mkdir -p "${OUT_DIR}"
           APK_DIR="android/app/build/outputs/apk/release"
-          if [[ -f "${APK_DIR}/app-arm64-v8a-release.apk" ]]; then
-            cp "${APK_DIR}/app-arm64-v8a-release.apk" "${OUT_DIR}/Gitaru-v${VERSION}-arm64.apk"
-          fi
-          if [[ -f "${APK_DIR}/app-universal-release.apk" ]]; then
-            cp "${APK_DIR}/app-universal-release.apk" "${OUT_DIR}/Gitaru-v${VERSION}-universal.apk"
+          if [[ "${{ steps.signing.outputs.mode }}" == "release" ]]; then
+            gradle -p android assembleRelease -PversionName="${VERSION}" -PversionCode="${GITHUB_RUN_NUMBER:-1}"
+            cp "${APK_DIR}/app-universal-release.apk" "${OUT_DIR}/Gitaru-v${VERSION}-Android.apk"
+            if [[ -f "${APK_DIR}/app-arm64-v8a-release.apk" ]]; then
+              cp "${APK_DIR}/app-arm64-v8a-release.apk" "${OUT_DIR}/Gitaru-v${VERSION}-arm64.apk"
+            fi
+            echo "apk_mode=release-signed" >> "$GITHUB_OUTPUT"
+          else
+            gradle -p android assembleDebug -PversionName="${VERSION}" -PversionCode="${GITHUB_RUN_NUMBER:-1}"
+            DEBUG_APK="android/app/build/outputs/apk/debug/app-universal-debug.apk"
+            cp "${DEBUG_APK}" "${OUT_DIR}/Gitaru-v${VERSION}-Android.apk"
+            echo "apk_mode=debug" >> "$GITHUB_OUTPUT"
           fi
           ls -lh "${OUT_DIR}"
 
@@ -168,7 +188,11 @@ jobs:
             test "$(stat -c '%s' "${apk}")" -gt 1000000
             "${APK_SIGNER}" verify "${apk}"
             BADGING="$("${AAPT}" dump badging "${apk}")"
-            grep -q "package: name='com.gitaru.app'" <<< "${BADGING}"
+            if [[ "${apk}" == *-Android.apk && "${{ steps.signing.outputs.mode }}" == "debug" ]]; then
+              grep -q "package: name='com.gitaru.app.debug'" <<< "${BADGING}"
+            else
+              grep -q "package: name='com.gitaru.app'" <<< "${BADGING}"
+            fi
             grep -q "versionName='${RELEASE_VERSION}'" <<< "${BADGING}"
           done
 
@@ -198,6 +222,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            Android build: **${{ needs.build-android.outputs.apk_mode }}**.
+
+            If the APK is a debug build, it is intended for fresh installs and may not update an existing copy signed with a different key. Configure the four Android signing secrets for persistent signed updates.
           files: |
             release-assets/*.apk
             release-assets/*.exe
