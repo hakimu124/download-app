@@ -1,0 +1,203 @@
+name: Build and Release Gitaru
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version label for manual builds (e.g. 1.0.0)"
+        required: false
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm test
+
+  build-windows:
+    name: Build Windows Portable Executable
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set package version
+        shell: pwsh
+        env:
+          DISPATCH_VERSION: ${{ inputs.version || '1.0.0' }}
+        run: |
+          $version = $env:DISPATCH_VERSION
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          }
+          npm.cmd version $version --no-git-tag-version
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prepare icons and Windows sidecars
+        run: |
+          npm run prepare:icons
+          npm run prepare:sidecars
+
+      - name: Build web bundle and Windows portable executable
+        run: |
+          npm run build:web
+          npx electron-builder --win portable --publish never
+
+      - name: Verify Windows artifact
+        shell: pwsh
+        run: |
+          $artifact = Get-Item "dist/Gitaru-v*-Windows-x64-Portable.exe"
+          if ($artifact.Length -lt 50MB) {
+            throw "Windows portable executable is unexpectedly small ($($artifact.Length) bytes)."
+          }
+          $artifact | Select-Object Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: dist/Gitaru-v*-Windows-x64-Portable.exe
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android APKs
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platforms;android-34
+            build-tools;34.0.0
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Install dependencies and sync Capacitor
+        run: |
+          npm ci
+          npm run prepare:icons
+          npm run build:web
+          npx cap sync android
+
+      - name: Configure Android signing keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="${RUNNER_TEMP}/gitaru-release.jks"
+          : "${ANDROID_KEYSTORE_BASE64:?Configure the persistent Android release keystore secrets before publishing.}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Configure the Android keystore password secret before publishing.}"
+          : "${ANDROID_KEY_ALIAS:?Configure the Android key alias secret before publishing.}"
+          : "${ANDROID_KEY_PASSWORD:?Configure the Android key password secret before publishing.}"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+          {
+            echo "GITARU_KEYSTORE_PATH=${KEYSTORE_PATH}"
+            echo "GITARU_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}"
+            echo "GITARU_KEY_ALIAS=${ANDROID_KEY_ALIAS}"
+            echo "GITARU_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}"
+          } >> "$GITHUB_ENV"
+
+      - name: Resolve version and compile APKs
+        shell: bash
+        env:
+          DISPATCH_VERSION: ${{ inputs.version || '1.0.0' }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="${DISPATCH_VERSION}"
+          fi
+          echo "RELEASE_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          gradle -p android assembleRelease -PversionName="${VERSION}" -PversionCode="${GITHUB_RUN_NUMBER:-1}"
+
+          OUT_DIR="dist-android"
+          mkdir -p "${OUT_DIR}"
+          APK_DIR="android/app/build/outputs/apk/release"
+          if [[ -f "${APK_DIR}/app-arm64-v8a-release.apk" ]]; then
+            cp "${APK_DIR}/app-arm64-v8a-release.apk" "${OUT_DIR}/Gitaru-v${VERSION}-arm64.apk"
+          fi
+          if [[ -f "${APK_DIR}/app-universal-release.apk" ]]; then
+            cp "${APK_DIR}/app-universal-release.apk" "${OUT_DIR}/Gitaru-v${VERSION}-universal.apk"
+          fi
+          ls -lh "${OUT_DIR}"
+
+      - name: Verify Android APK metadata and signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_SIGNER="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          AAPT="$(find "${ANDROID_HOME}/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          test -n "${APK_SIGNER}"
+          test -n "${AAPT}"
+          for apk in dist-android/*.apk; do
+            test -s "${apk}"
+            test "$(stat -c '%s' "${apk}")" -gt 1000000
+            "${APK_SIGNER}" verify "${apk}"
+            BADGING="$("${AAPT}" dump badging "${apk}")"
+            grep -q "package: name='com.gitaru.app'" <<< "${BADGING}"
+            grep -q "versionName='${RELEASE_VERSION}'" <<< "${BADGING}"
+          done
+
+      - name: Upload Android APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: dist-android/*.apk
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify artifacts before release
+        run: ls -lh release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/*.apk
+            release-assets/*.exe

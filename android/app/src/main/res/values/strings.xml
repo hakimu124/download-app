@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Gitaru</string>
+    <string name="title_activity_main">Gitaru</string>
+    <string name="package_name">com.gitaru.app</string>
+    <string name="custom_url_scheme">com.gitaru.app</string>
+</resources>

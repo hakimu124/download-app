@@ -1,0 +1,6 @@
+{
+  "appId": "com.gitaru.app",
+  "appName": "Gitaru",
+  "webDir": "dist-web",
+  "bundledWebRuntime": false
+}

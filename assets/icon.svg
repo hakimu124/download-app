@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="gitaruBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f4684f" />
+      <stop offset="100%" stop-color="#d83f28" />
+    </linearGradient>
+    <linearGradient id="gitaruGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="rgba(255,255,255,0.22)" />
+      <stop offset="100%" stop-color="rgba(255,255,255,0)" />
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#gitaruBg)" />
+  <rect x="28" y="28" width="456" height="456" rx="108" fill="none" stroke="url(#gitaruGlow)" stroke-width="6" />
+  <!-- Stylized G arc -->
+  <path
+    d="M342 184 A114 114 0 1 0 364 276 L276 276"
+    fill="none"
+    stroke="#ffffff"
+    stroke-width="48"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Downward download arrow -->
+  <path
+    d="M256 176 L256 294 M210 250 L256 298 L302 250"
+    fill="none"
+    stroke="#ffffff"
+    stroke-width="34"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>
