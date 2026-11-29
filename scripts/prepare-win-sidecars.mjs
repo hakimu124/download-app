@@ -102,6 +102,7 @@ async function main() {
     await downloadToFile(ffmpegAsset.browser_download_url, zipPath);
     const extractDir = path.join(RESOURCES_DIR, "_ffmpeg_tmp");
     fs.rmSync(extractDir, { recursive: true, force: true });
+    fs.mkdirSync(extractDir, { recursive: true });
     let found = false;
     try {
       execFileSync("tar.exe", ["-xf", zipPath, "-C", extractDir], { stdio: "inherit" });
