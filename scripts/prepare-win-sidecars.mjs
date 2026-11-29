@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import https from "node:https";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 
 const ROOT = process.cwd();
 const RESOURCES_DIR = path.join(ROOT, "resources");
@@ -102,23 +102,26 @@ async function main() {
     await downloadToFile(ffmpegAsset.browser_download_url, zipPath);
     const extractDir = path.join(RESOURCES_DIR, "_ffmpeg_tmp");
     fs.rmSync(extractDir, { recursive: true, force: true });
-    execSync(`powershell -NoProfile -Command "Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${extractDir}' -Force"`, { stdio: "inherit" });
-    const stack = [extractDir];
     let found = false;
-    while (stack.length > 0 && !found) {
-      const cur = stack.pop();
-      for (const item of fs.readdirSync(cur, { withFileTypes: true })) {
-        const full = path.join(cur, item.name);
-        if (item.isDirectory()) stack.push(full);
-        else if (item.name.toLowerCase() === "ffmpeg.exe") {
-          fs.copyFileSync(full, ffDest);
-          found = true;
-          break;
+    try {
+      execFileSync("tar.exe", ["-xf", zipPath, "-C", extractDir], { stdio: "inherit" });
+      const stack = [extractDir];
+      while (stack.length > 0 && !found) {
+        const cur = stack.pop();
+        for (const item of fs.readdirSync(cur, { withFileTypes: true })) {
+          const full = path.join(cur, item.name);
+          if (item.isDirectory()) stack.push(full);
+          else if (item.name.toLowerCase() === "ffmpeg.exe") {
+            fs.copyFileSync(full, ffDest);
+            found = true;
+            break;
+          }
         }
       }
+    } finally {
+      fs.rmSync(extractDir, { recursive: true, force: true });
+      fs.rmSync(zipPath, { force: true });
     }
-    fs.rmSync(extractDir, { recursive: true, force: true });
-    fs.rmSync(zipPath, { force: true });
     if (!found) throw new Error("ffmpeg.exe not found in downloaded archive.");
     console.log(`Saved ffmpeg.exe (${(fs.statSync(ffDest).size / 1024 / 1024).toFixed(1)} MB)`);
   } else {
