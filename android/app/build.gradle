@@ -18,16 +18,20 @@ android {
         release {
             def ksPath = System.getenv("GITARU_KEYSTORE_PATH")
             if (ksPath != null && !ksPath.isEmpty()) {
-                def storePassword = System.getenv("GITARU_KEYSTORE_PASSWORD")
-                def keyAlias = System.getenv("GITARU_KEY_ALIAS")
-                def keyPassword = System.getenv("GITARU_KEY_PASSWORD")
-                if (!storePassword || !keyAlias || !keyPassword) {
+                def signingStorePassword = System.getenv("GITARU_KEYSTORE_PASSWORD")
+                def signingKeyAlias = System.getenv("GITARU_KEY_ALIAS")
+                def signingKeyPassword = System.getenv("GITARU_KEY_PASSWORD")
+                if (!signingStorePassword || !signingKeyAlias || !signingKeyPassword) {
                     throw new GradleException("All Android release signing environment variables must be configured.")
                 }
-                storeFile file(ksPath)
-                storePassword storePassword
-                keyAlias keyAlias
-                keyPassword keyPassword
+                def signingStoreFile = file(ksPath)
+                if (!signingStoreFile.isFile()) {
+                    throw new GradleException("The configured Android keystore file does not exist.")
+                }
+                storeFile = signingStoreFile
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
             }
         }
     }
