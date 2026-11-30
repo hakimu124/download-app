@@ -8,7 +8,7 @@ Gitaru is a local-first media downloader for Windows and Android. It has no acco
 
 Open the [Gitaru GitHub Releases page](https://github.com/hakimu124/download-app/releases) and download the appropriate package:
 
-- Android: [Download the v1.0.2 universal APK](https://github.com/hakimu124/download-app/releases/download/v1.0.2/Gitaru-v1.0.2-universal.apk)
+- Android: download the latest APK from the [Gitaru GitHub Releases page](https://github.com/hakimu124/download-app/releases)
 - `Gitaru-v<version>-Windows-x64-Portable.exe`
 - `Gitaru-v<version>-arm64.apk`
 - `Gitaru-v<version>-universal.apk`
