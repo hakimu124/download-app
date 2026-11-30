@@ -43,7 +43,7 @@ export function HomePage({
   status,
   statusType
 }) {
-  const isBusy = inspecting || activeDownload?.state === "downloading";
+  const isBusy = inspecting || ["preparing", "downloading", "processing"].includes(activeDownload?.state);
 
   return (
     <section className="home">
@@ -103,15 +103,19 @@ export function HomePage({
             type="button"
             className="primary-button"
             onClick={onDownload}
-            disabled={inspecting || activeDownload?.state === "downloading"}
+            disabled={isBusy}
           >
             <IconDownloads />
             <span>
               {inspecting
                 ? "Inspecting..."
-                : activeDownload?.state === "downloading"
-                  ? "Downloading..."
-                  : "Download"}
+                : activeDownload?.state === "preparing"
+                  ? "Preparing..."
+                  : activeDownload?.state === "processing"
+                    ? "Processing..."
+                    : activeDownload?.state === "downloading"
+                      ? "Downloading..."
+                      : "Download"}
             </span>
           </button>
         </div>
@@ -173,7 +177,11 @@ export function HomePage({
             <div className="progress-title-wrap">
               <strong>{activeDownload.title || "Downloading"}</strong>
               <span className={`pill pill-${activeDownload.state}`}>
-                {activeDownload.state === "downloading"
+                {activeDownload.state === "preparing"
+                  ? "Preparing download..."
+                  : activeDownload.state === "processing"
+                    ? "Processing media..."
+                    : activeDownload.state === "downloading"
                   ? `Downloading: ${activeDownload.percent ?? 0}%`
                   : activeDownload.state === "paused"
                     ? `Paused: ${activeDownload.percent ?? 0}%`
@@ -217,7 +225,7 @@ export function HomePage({
                   <span>{activeDownload.state === "paused" ? "Resume" : "Pause"}</span>
                 </button>
               )}
-            {(activeDownload.state === "downloading" || activeDownload.state === "paused") && (
+            {(["downloading", "processing", "paused"].includes(activeDownload.state)) && (
               <button type="button" className="text-button danger" onClick={onCancel}>
                 <IconClose />
                 <span>Cancel</span>

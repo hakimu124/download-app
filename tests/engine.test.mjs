@@ -43,6 +43,7 @@ test("classifyError explains DRM, auth, unavailable, rate-limit, and disk errors
   assert.match(classifyError("HTTP Error 404: Not Found"), /unavailable|expired/i);
   assert.match(classifyError("ENOSPC: no space left on device"), /Insufficient storage/i);
   assert.match(classifyError("HTTP 429 Too Many Requests"), /rate-limited/i);
+  assert.match(classifyError("HTTP 503"), /temporarily unavailable/i);
 });
 
 test("parseYtdlpFormats refuses DRM-protected media and maps real streams", () => {
@@ -73,8 +74,29 @@ test("DownloadManager inspects, downloads, pauses/resumes, cancels, and handles 
   payloadBytes.write("isom", 8, "ascii");
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "gitaru-dl-"));
   let slowMode = false;
+  let retryRequests = 0;
+  let permanentFailureRequests = 0;
 
   const server = http.createServer((req, res) => {
+    if (req.url === "/always-temporary-error.mp4") {
+      permanentFailureRequests++;
+      res.writeHead(503);
+      res.end("Temporarily unavailable");
+      return;
+    }
+    if (req.url === "/retry.mp4") {
+      retryRequests++;
+      if (retryRequests === 1) {
+        res.writeHead(503, { "Retry-After": "0" });
+        res.end("Temporarily unavailable");
+        return;
+      }
+      res.setHeader("Content-Type", "video/mp4");
+      res.setHeader("Content-Length", String(payloadBytes.length));
+      res.writeHead(200);
+      res.end(payloadBytes);
+      return;
+    }
     if (req.url === "/not-found.mp4") {
       res.writeHead(404);
       res.end("Not found");
@@ -201,6 +223,66 @@ test("DownloadManager inspects, downloads, pauses/resumes, cancels, and handles 
     assert.equal(fs.existsSync(dlResult.path), true);
     assert.equal(fs.readFileSync(dlResult.path).equals(payloadBytes), true);
     assert.equal(progressEvents.some((e) => e.id === "dl-1" && e.percent === 100), true);
+
+    // Transient server failures are retried, but only a bounded number of times.
+    const retriedResult = await manager.startDownload(
+      {
+        id: "dl-retry",
+        title: "Retry Clip",
+        url: `${baseUrl}/retry.mp4`,
+        sourceUrl: `${baseUrl}/retry.mp4`,
+        ext: "mp4",
+        engine: "direct"
+      },
+      { allowLocalhost: true, defaultFolder: tempDir }
+    );
+    assert.equal(retryRequests, 2);
+    assert.equal(fs.readFileSync(retriedResult.path).equals(payloadBytes), true);
+
+    await assert.rejects(
+      () => manager.startDownload(
+        {
+          id: "dl-bounded-retry",
+          title: "Bounded Retry",
+          url: `${baseUrl}/always-temporary-error.mp4`,
+          sourceUrl: `${baseUrl}/always-temporary-error.mp4`,
+          ext: "mp4",
+          engine: "direct"
+        },
+        { allowLocalhost: true, defaultFolder: tempDir }
+      ),
+      /temporarily unavailable|HTTP 503/i
+    );
+    assert.equal(permanentFailureRequests, 3);
+    assert.equal(fs.existsSync(path.join(tempDir, "Bounded Retry.mp4.part")), false);
+
+    // Concurrent identical requests are rejected before disk checks can race.
+    const duplicatePromise = manager.startDownload(
+      {
+        id: "dl-duplicate-one",
+        title: "Duplicate Clip",
+        url: `${baseUrl}/slow.mp4`,
+        sourceUrl: `${baseUrl}/slow.mp4`,
+        ext: "mp4",
+        engine: "direct"
+      },
+      { allowLocalhost: true, defaultFolder: tempDir }
+    );
+    await assert.rejects(
+      () => manager.startDownload(
+        {
+          id: "dl-duplicate-two",
+          title: "Duplicate Clip",
+          url: `${baseUrl}/slow.mp4`,
+          sourceUrl: `${baseUrl}/slow.mp4`,
+          ext: "mp4",
+          engine: "direct"
+        },
+        { allowLocalhost: true, defaultFolder: tempDir }
+      ),
+      /already in progress/i
+    );
+    await duplicatePromise;
 
     // 4. Pause & Resume via HTTP Range 206
     const pausePromise = manager.startDownload(

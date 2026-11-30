@@ -8,7 +8,7 @@ Gitaru is a local-first media downloader for Windows and Android. It has no acco
 
 Open the [Gitaru GitHub Releases page](https://github.com/hakimu124/download-app/releases) and download the appropriate package:
 
-- Android: [Download the v1.0.1 APK](https://github.com/hakimu124/download-app/releases/download/v1.0.1/Gitaru-v1.0.1-Android.apk)
+- Android: [Download the v1.0.2 universal APK](https://github.com/hakimu124/download-app/releases/download/v1.0.2/Gitaru-v1.0.2-universal.apk)
 - `Gitaru-v<version>-Windows-x64-Portable.exe`
 - `Gitaru-v<version>-arm64.apk`
 - `Gitaru-v<version>-universal.apk`
@@ -17,13 +17,13 @@ On Windows, run the portable `.exe`; it does not install system-wide. On Android
 
 ## Publishing a GitHub Release
 
-1. For signed Android updates, configure the persistent release keystore in repository Actions secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Without all four secrets, the workflow builds a debug APK suitable for fresh installs.
+1. To publish an Android update, configure all four repository Actions secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. The key must match the one used by the installed `com.gitaru.app.debug` app. Without it, tagged builds stop instead of publishing an APK that cannot update the installed app.
 2. Push the project to GitHub and ensure Actions are enabled.
 3. Create and push a version tag, for example `git tag v1.0.0` and `git push origin v1.0.0`.
 4. In **Actions**, confirm the workflow builds the Windows and Android assets.
 5. Open **Releases**. The workflow publishes the compiled APKs and Windows portable executable.
 
-The release workflow publishes a debug APK when signing secrets are absent. A debug APK signed on GitHub Actions may not update an APK signed with another key; uninstall the existing app first or configure the same persistent release keystore for signed updates.
+The installed APK in `dist-android/` uses package `com.gitaru.app.debug`. The release workflow preserves that package and requires a stable matching signing key for tagged releases. A different signing key cannot update the existing install.
 
 Only download media you are permitted to download. Gitaru does not bypass DRM, login requirements, or access controls, and it does not remove watermarks.
 

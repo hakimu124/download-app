@@ -31,4 +31,14 @@ class YtDlpErrorsTest {
             friendlyYtDlpError("Requested format is not available")
         )
     }
+
+    @Test
+    fun `retries temporary transport and server errors only`() {
+        assertEquals(true, isRetryableYtDlpError("Read timed out"))
+        assertEquals(true, isRetryableYtDlpError("HTTP Error 503: Service Unavailable"))
+        assertEquals(true, isRetryableYtDlpError("Server returned HTTP 503."))
+        assertEquals(true, isRetryableYtDlpError("HTTP Error 429: Too Many Requests"))
+        assertEquals(false, isRetryableYtDlpError("Unsupported URL"))
+        assertEquals(false, isRetryableYtDlpError("HTTP Error 403: Forbidden"))
+    }
 }

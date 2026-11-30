@@ -9,8 +9,8 @@ android {
         applicationId "com.gitaru.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode project.hasProperty('versionCode') ? project.property('versionCode').toInteger() : 2
-        versionName project.hasProperty('versionName') ? project.property('versionName').toString() : "1.0.1"
+        versionCode project.hasProperty('versionCode') ? project.property('versionCode').toInteger() : 3
+        versionName project.hasProperty('versionName') ? project.property('versionName').toString() : "1.0.2"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -42,6 +42,9 @@ android {
         }
         debug {
             applicationIdSuffix ".debug"
+            if (System.getenv("GITARU_KEYSTORE_PATH")) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 

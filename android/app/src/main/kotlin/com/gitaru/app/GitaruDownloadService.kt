@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileInputStream
@@ -78,6 +79,7 @@ class GitaruDownloadService : Service() {
         var completionListener: ((CompletionResult) -> Unit)? = null
 
         private val activeFlags = ConcurrentHashMap<String, ControlFlag>()
+        private val activeDownloadKeys = ConcurrentHashMap.newKeySet<String>()
 
         class ControlFlag {
             @Volatile var paused = false
@@ -161,10 +163,32 @@ class GitaruDownloadService : Service() {
         engine: String,
         quality: String,
         expectedSize: Long,
-        notifyOnComplete: Boolean
+        notifyOnComplete: Boolean,
+        directRetryCount: Int = 0,
+        retryOwnsKey: Boolean = false
     ) {
+        val downloadKey = "$rawUrl::$format::$quality"
+        if (activeFlags.containsKey(id)) {
+            completionListener?.invoke(
+                CompletionResult(id, error = "A download with this identifier is already in progress.")
+            )
+            return
+        }
+        val keyAvailable = retryOwnsKey || activeDownloadKeys.add(downloadKey)
+        if (!keyAvailable) {
+            completionListener?.invoke(
+                CompletionResult(id, error = "This exact media download is already in progress.")
+            )
+            return
+        }
         val control = ControlFlag().apply { usesYtDlp = engine == "ytdlp" }
-        activeFlags[id] = control
+        if (activeFlags.putIfAbsent(id, control) != null) {
+            activeDownloadKeys.remove(downloadKey)
+            completionListener?.invoke(
+                CompletionResult(id, error = "A download with this identifier is already in progress.")
+            )
+            return
+        }
 
         control.job = scope.launch {
             val safeName = sanitizeName(title)
@@ -174,6 +198,7 @@ class GitaruDownloadService : Service() {
 
             val partFile = File(workDir, "$safeName-$id.$safeExt.part")
             var existingBytes = if (partFile.exists()) partFile.length() else 0L
+            var retryHandedOff = false
 
             try {
                 // Check available storage
@@ -359,6 +384,28 @@ class GitaruDownloadService : Service() {
                     completionListener?.invoke(CompletionResult(id, error = "Download cancelled."))
                 } else if (control.paused) {
                     completionListener?.invoke(CompletionResult(id, paused = true, received = partFile.length(), path = partFile.absolutePath))
+                } else if (
+                    engine != "ytdlp" &&
+                    directRetryCount < 2 &&
+                    isRetryableYtDlpError(e.message)
+                ) {
+                    control.connection?.disconnect()
+                    activeFlags.remove(id, control)
+                    delay(500L * (directRetryCount + 1))
+                    retryHandedOff = true
+                    launchDownload(
+                        id,
+                        rawUrl,
+                        title,
+                        ext,
+                        format,
+                        engine,
+                        quality,
+                        expectedSize,
+                        notifyOnComplete,
+                        directRetryCount + 1,
+                        true
+                    )
                 } else {
                     partFile.delete()
                     val msg = if (engine == "ytdlp") {
@@ -370,11 +417,14 @@ class GitaruDownloadService : Service() {
                     completionListener?.invoke(CompletionResult(id, error = msg))
                 }
             } finally {
-                if (engine == "ytdlp") deleteYtDlpFiles(workDir, id)
-                activeFlags.remove(id)
-                if (activeFlags.isEmpty()) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                if (!retryHandedOff) {
+                    if (engine == "ytdlp") deleteYtDlpFiles(workDir, id)
+                    activeFlags.remove(id, control)
+                    activeDownloadKeys.remove(downloadKey)
+                    if (activeFlags.isEmpty()) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                 }
             }
         }
@@ -402,6 +452,10 @@ class GitaruDownloadService : Service() {
             .addOption("--no-mtime")
             .addOption("--newline")
             .addOption("--socket-timeout", "20")
+            .addOption("--retries", "2")
+            .addOption("--fragment-retries", "2")
+            .addOption("--extractor-retries", "1")
+            .addOption("--file-access-retries", "1")
             .addOption("-o", File(outputDir, "$id.%(ext)s").absolutePath)
 
         if (format == "audio") {
@@ -520,6 +574,12 @@ class GitaruDownloadService : Service() {
                     FileInputStream(sourceFile).use { input -> input.copyTo(out) }
                 } ?: throw IllegalStateException("Could not write to Downloads folder.")
 
+                val savedSize = resolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+                    ?: throw IllegalStateException("Could not verify the saved media file.")
+                if (savedSize != sourceFile.length()) {
+                    throw IllegalStateException("The saved media file is incomplete and was discarded.")
+                }
+
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 if (resolver.update(uri, values, null, null) <= 0) {
@@ -544,6 +604,10 @@ class GitaruDownloadService : Service() {
                 idx++
             }
             sourceFile.copyTo(target, overwrite = false)
+            if (target.length() != sourceFile.length()) {
+                target.delete()
+                throw IllegalStateException("The saved media file is incomplete and was discarded.")
+            }
             return Uri.fromFile(target).toString()
         }
     }

@@ -199,6 +199,10 @@ function classifyError(message) {
   if (lower.includes("429") || lower.includes("too many requests") || lower.includes("rate limit")) {
     return "The server rate-limited this request. Wait a moment and retry.";
   }
+  const temporaryHttp = /\bhttp(?: error)?\s*(408|425|5\d{2})\b/i.exec(msg);
+  if (temporaryHttp) {
+    return `The source is temporarily unavailable (HTTP ${temporaryHttp[1]}). Wait a moment and retry.`;
+  }
   if (lower.includes("enospc") || lower.includes("insufficient disk") || lower.includes("not enough space")) {
     return "Insufficient storage space in the destination folder.";
   }
@@ -212,6 +216,12 @@ function classifyError(message) {
     return "Download cancelled.";
   }
   return msg.trim() || "An unexpected error occurred.";
+}
+
+function isRetryableNetworkError(error) {
+  return ["ECONNRESET", "ETIMEDOUT", "EPIPE", "EAI_AGAIN", "ENETUNREACH", "ECONNREFUSED"].includes(
+    error?.code || error?.message
+  );
 }
 
 function findExecutableOnPath(name) {
@@ -423,6 +433,7 @@ class DownloadManager {
     this.onProgress = options.onProgress || (() => {});
     this.active = new Map();
     this.activeUrls = new Set();
+    this.activeIds = new Set();
   }
 
   getCapabilities() {
@@ -508,23 +519,27 @@ class DownloadManager {
     if (!validation.valid) throw new Error(validation.reason);
 
     const dedupeKey = `${validation.url}::${payload.format || "video"}::${payload.quality || "best"}`;
+    if (this.activeIds.has(id)) {
+      throw new Error("A download with this identifier is already in progress.");
+    }
     if (this.activeUrls.has(dedupeKey)) {
       throw new Error("This exact media download is already in progress.");
     }
 
     const folder = path.resolve(payload.folder || options.defaultFolder || ".");
-    await checkDiskSpace(folder, payload.expectedSize || 0);
-
-    const useYtdlp = payload.engine === "ytdlp" && Boolean(resolveSidecars(this.extraSidecarDirs).ytdlp);
+    this.activeIds.add(id);
     this.activeUrls.add(dedupeKey);
 
     try {
+      await checkDiskSpace(folder, payload.expectedSize || 0);
+      const useYtdlp = payload.engine === "ytdlp" && Boolean(resolveSidecars(this.extraSidecarDirs).ytdlp);
       if (useYtdlp) {
         return await this._downloadWithYtdlp({ id, payload, folder, dedupeKey });
       }
       return await this._downloadDirectHttp({ id, payload, folder, dedupeKey, options });
     } finally {
       this.activeUrls.delete(dedupeKey);
+      this.activeIds.delete(id);
       this.active.delete(id);
     }
   }
@@ -728,7 +743,7 @@ class DownloadManager {
         settled = true;
         reject(error);
       };
-      const retry = (error, resume) => {
+      const retry = (error, resume, retryAfterMs = 0) => {
         if (settled) return;
         if (retries >= 2) {
           fs.rmSync(partPath, { force: true });
@@ -737,7 +752,10 @@ class DownloadManager {
         existingBytes = resume && fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
         if (!resume) fs.rmSync(partPath, { force: true });
         settled = true;
-        attempt(targetUrl, redirects, retries + 1).then(resolve, reject);
+        const delay = Math.min(5000, Math.max(retryAfterMs, 250 * (2 ** retries)));
+        setTimeout(() => {
+          attempt(targetUrl, redirects, retries + 1).then(resolve, reject);
+        }, delay);
       };
 
       const req = client.get(targetUrl, { headers, timeout: 25000 }, (res) => {
@@ -755,6 +773,14 @@ class DownloadManager {
           existingBytes = 0;
           fs.rmSync(partPath, { force: true });
           return attempt(targetUrl, redirects, retries).then(resolve, reject);
+        }
+        if ([408, 425, 429].includes(res.statusCode) || (res.statusCode >= 500 && res.statusCode <= 599)) {
+          const retryAfter = String(res.headers["retry-after"] || "");
+          const retryAfterMs = Number.isFinite(Number(retryAfter))
+            ? Number(retryAfter) * 1000
+            : Math.max(0, Date.parse(retryAfter) - Date.now()) || 0;
+          res.resume();
+          return retry(new Error(`HTTP ${res.statusCode}`), false, retryAfterMs);
         }
         if (res.statusCode < 200 || res.statusCode >= 300) {
           res.resume();
@@ -850,7 +876,7 @@ class DownloadManager {
               fs.rmSync(partPath, { force: true });
               return settleReject(error);
             }
-            if (retries < 2 && ["ECONNRESET", "ETIMEDOUT", "EPIPE"].includes(error.code || error.message)) {
+            if (retries < 2 && isRetryableNetworkError(error)) {
               return retry(error, true);
             }
             fs.rmSync(partPath, { force: true });
@@ -887,7 +913,7 @@ class DownloadManager {
           if (!curBytes) return settleReject(new Error("Download paused before media data was received."));
           return settleResolve({ id, paused: true, resumePath: destination, received: curBytes });
         }
-        if (retries < 2 && ["ECONNRESET", "ETIMEDOUT"].includes(err.code || err.message)) {
+        if (retries < 2 && isRetryableNetworkError(err)) {
           return retry(err, true);
         }
         settleReject(new Error(classifyError(err.message)));

@@ -25,3 +25,14 @@ internal fun friendlyYtDlpError(message: String?): String {
         else -> error.take(400)
     }
 }
+
+internal fun isRetryableYtDlpError(message: String?): Boolean {
+    val normalized = message.orEmpty().lowercase()
+    return listOf(
+        "timeout", "timed out", "connection reset", "connection refused",
+        "failed to connect", "temporarily unavailable", "network is unreachable",
+        "temporary failure", "unexpected end of stream", "http error 408",
+        "http error 425", "http error 429", "http error 5", "http 408",
+        "http 425", "http 429", "http 5"
+    ).any { it in normalized }
+}

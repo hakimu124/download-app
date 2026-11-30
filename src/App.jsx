@@ -66,6 +66,10 @@ export function App() {
   const duplicateBypassRef = useRef("");
   const lastInspectedUrlRef = useRef("");
   const activePayloadRef = useRef(null);
+  const inspectSequenceRef = useRef(0);
+  const inspectInFlightRef = useRef(null);
+  const pasteInFlightRef = useRef(false);
+  const downloadInFlightRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.dataset.theme = settings.theme;
@@ -120,7 +124,15 @@ export function App() {
           remaining: data.remaining ?? prev.remaining,
           canPause: data.canPause ?? prev.canPause,
           resumePath: data.partPath || prev.resumePath,
-          state: data.state === "paused" ? "paused" : prev.state === "paused" ? "paused" : "downloading"
+          state: data.state === "paused"
+            ? "paused"
+            : data.state === "completed"
+              ? "completed"
+              : data.state === "processing"
+                ? "processing"
+                : prev.state === "paused"
+                  ? "paused"
+                  : "downloading"
         };
       });
     });
@@ -134,23 +146,37 @@ export function App() {
       setStatusType("error");
       return null;
     }
-    setInspecting(true);
-    setStatus("Inspecting media link...");
-    setStatusType("info");
-    try {
-      const info = await inspectMediaUrl(check.url);
-      lastInspectedUrlRef.current = check.url;
-      setMedia(info);
-      setStatus("");
-      return info;
-    } catch (err) {
-      setMedia(null);
-      setStatus(err?.message || "Could not inspect this media link.");
-      setStatusType("error");
-      return null;
-    } finally {
-      setInspecting(false);
+
+    const currentRequest = inspectInFlightRef.current;
+    if (currentRequest?.url === check.url && currentRequest.sequence === inspectSequenceRef.current) {
+      return currentRequest.promise;
     }
+
+    const sequence = ++inspectSequenceRef.current;
+    setInspecting(true);
+    setStatus("Fetching media information...");
+    setStatusType("info");
+    const promise = (async () => {
+      try {
+        const info = await inspectMediaUrl(check.url);
+        if (sequence !== inspectSequenceRef.current) return null;
+        lastInspectedUrlRef.current = check.url;
+        setMedia(info);
+        setStatus("");
+        return info;
+      } catch (err) {
+        if (sequence !== inspectSequenceRef.current) return null;
+        setMedia(null);
+        setStatus(err?.message || "Could not inspect this media link.");
+        setStatusType("error");
+        return null;
+      } finally {
+        if (sequence === inspectSequenceRef.current) setInspecting(false);
+        if (inspectInFlightRef.current?.sequence === sequence) inspectInFlightRef.current = null;
+      }
+    })();
+    inspectInFlightRef.current = { url: check.url, sequence, promise };
+    return promise;
   }, []);
 
   useEffect(() => {
@@ -182,6 +208,11 @@ export function App() {
   );
 
   function handleUrlChange(nextUrl) {
+    if (String(nextUrl || "").trim() !== url.trim()) {
+      inspectSequenceRef.current += 1;
+      setInspecting(false);
+      setStatus("");
+    }
     setUrl(nextUrl);
     duplicateBypassRef.current = "";
     if (!nextUrl.trim() || nextUrl.trim() !== lastInspectedUrlRef.current) {
@@ -207,6 +238,8 @@ export function App() {
   }, [url, settings.autoInspect, runInspect]);
 
   async function handlePaste() {
+    if (pasteInFlightRef.current) return;
+    pasteInFlightRef.current = true;
     try {
       const text = await readClipboardText();
       if (!text) {
@@ -221,16 +254,26 @@ export function App() {
         return;
       }
       handleUrlChange(check.url);
-      if (settings.autoInspect) {
-        await runInspect(check.url);
-      }
+      await runInspect(check.url);
     } catch (err) {
       setStatus(err?.message || "Could not read clipboard.");
       setStatusType("error");
+    } finally {
+      pasteInFlightRef.current = false;
     }
   }
 
   async function executeDownload(overridePayload = null) {
+    if (downloadInFlightRef.current) return;
+    downloadInFlightRef.current = true;
+    try {
+      await executeDownloadTask(overridePayload);
+    } finally {
+      downloadInFlightRef.current = false;
+    }
+  }
+
+  async function executeDownloadTask(overridePayload = null) {
     let currentMedia = overridePayload?.media || media;
     const sourceUrl = overridePayload?.sourceUrl || url.trim();
     const chosenFormat = overridePayload?.format || format;
@@ -242,11 +285,15 @@ export function App() {
       setStatusType("error");
       return;
     }
+    setStatus("Validating media URL...");
+    setStatusType("info");
 
     if (!currentMedia) {
       currentMedia = await runInspect(check.url);
       if (!currentMedia) return;
     }
+    setStatus("Preparing download...");
+    setStatusType("info");
 
     const dedupeSig = `${check.url}::${chosenFormat}::${chosenQuality}`;
     if (settings.preventDuplicates && duplicateBypassRef.current !== dedupeSig && !overridePayload?.resumePath) {
@@ -317,13 +364,17 @@ export function App() {
       remaining: null,
       canPause: currentMedia.engine === "direct" && currentMedia.supportsResume !== false,
       resumePath: overridePayload?.resumePath || null,
-      state: "downloading",
+      state: "preparing",
       error: null
     });
+    const downloadPromise = startPlatformDownload(payload);
+    setActiveDownload((prev) =>
+      prev && prev.id === id ? { ...prev, state: "downloading" } : prev
+    );
     setStatus("");
 
     try {
-      const result = await startPlatformDownload(payload);
+      const result = await downloadPromise;
       if (result?.paused) {
         setActiveDownload((prev) =>
           prev && prev.id === id
@@ -331,6 +382,10 @@ export function App() {
             : prev
         );
         return;
+      }
+      const verifiedSize = Number(result?.size);
+      if (!result?.path || !Number.isFinite(verifiedSize) || verifiedSize <= 0) {
+        throw new Error("The download did not produce a verified local media file.");
       }
 
       setActiveDownload((prev) =>
@@ -353,7 +408,7 @@ export function App() {
           format: chosenFormat,
           ext: result?.ext || ext,
           quality: effectiveQuality,
-          size: result?.size || stream?.filesize || null
+          size: verifiedSize
         },
         ...prev.filter((item) => item.id !== id)
       ]);
@@ -440,7 +495,7 @@ export function App() {
     if (folder) setSettings((prev) => ({ ...prev, folder }));
   }
 
-  const activeCount = activeDownload && (activeDownload.state === "downloading" || activeDownload.state === "paused") ? 1 : 0;
+  const activeCount = activeDownload && ["preparing", "downloading", "processing", "paused"].includes(activeDownload.state) ? 1 : 0;
 
   return (
     <div className="app-shell">

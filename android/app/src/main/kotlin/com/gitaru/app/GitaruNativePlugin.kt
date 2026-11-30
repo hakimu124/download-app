@@ -142,7 +142,10 @@ class GitaruNativePlugin : Plugin() {
             return
         }
 
-        pendingDownloadCalls[id] = call
+        if (pendingDownloadCalls.putIfAbsent(id, call) != null) {
+            call.reject("A download with this identifier is already in progress.")
+            return
+        }
         val intent = Intent(context, GitaruDownloadService::class.java).apply {
             action = GitaruDownloadService.ACTION_START
             putExtra(GitaruDownloadService.EXTRA_ID, id)
@@ -158,7 +161,7 @@ class GitaruNativePlugin : Plugin() {
         try {
             ContextCompat.startForegroundService(context, intent)
         } catch (e: Exception) {
-            pendingDownloadCalls.remove(id)
+            pendingDownloadCalls.remove(id, call)
             call.reject(e.message ?: "Could not start the Android download service.")
         }
     }
@@ -413,7 +416,7 @@ class GitaruNativePlugin : Plugin() {
                 .addOption("--no-playlist")
                 .addOption("--no-warnings")
                 .addOption("--socket-timeout", "20")
-            val info = YoutubeDL.getInfo(request)
+            val info = withYtDlpRetries { YoutubeDL.getInfo(request) }
             val formats = info.formats.orEmpty()
             if (formats.isEmpty()) {
                 throw IllegalStateException("The source did not provide downloadable media formats.")
@@ -453,6 +456,19 @@ class GitaruNativePlugin : Plugin() {
             return result
         } catch (e: Exception) {
             throw IllegalStateException(friendlyYtDlpError(e.message), e)
+        }
+    }
+
+    private fun <T> withYtDlpRetries(action: () -> T): T {
+        var retries = 0
+        while (true) {
+            try {
+                return action()
+            } catch (e: Exception) {
+                if (retries >= 2 || !isRetryableYtDlpError(e.message)) throw e
+                Thread.sleep(500L * (retries + 1))
+                retries++
+            }
         }
     }
 
